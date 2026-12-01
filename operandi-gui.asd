@@ -21,13 +21,14 @@
   :license "MIT"
   :depends-on ("warp" "operandi" "natrium" "json-simple" "bordeaux-threads")
   :serial t
-  :components ((:file "core")))
+  :components ((:file "core"))
+  :in-order-to ((test-op (test-op "operandi-gui/test"))))
 
 (defsystem "operandi-gui/serve"
   :description "Standalone HTTP host for operandi-gui: the browser page + a plain-WebSocket warp link."
   :depends-on ("operandi-gui" "warp-dom/serve" "babel")
   :serial t
-  :components ((:file "serve")))
+  :components ((:file "serve")))   ; MAIN: the operandi-gui command (bin/operandi-gui)
 
 (defsystem "operandi-gui/gateway"
   :description "Host operandi-gui on the glass WebRTC gateway: chord voice + stave dictation + karaoke,
@@ -35,3 +36,10 @@ routed to the desktop over its seat socket and to the phone over a host callback
   :depends-on ("operandi-gui" (:feature :sbcl "sb-introspect"))
   :serial t
   :components ((:file "desk") (:file "gateway")))
+
+(defsystem "operandi-gui/test"
+  :description "operandi-gui's offline tests: the command's arguments, in the image."
+  :depends-on ("operandi-gui/serve")
+  :components ((:module "inspect" :components ((:file "cli-test"))))
+  ;; RUN signals an error on a failure: test-op ignores what PERFORM returns.
+  :perform (test-op (o c) (uiop:symbol-call '#:operandi-gui.cli-test '#:run)))

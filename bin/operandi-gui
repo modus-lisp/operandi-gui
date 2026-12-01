@@ -1,6 +1,38 @@
-#!/usr/bin/env bash
-# bin/operandi-gui — the chat page (bin/standalone.lisp).  bin/operandi-gui --help lists the flags.
-set -euo pipefail
-ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)"
-exec "${OPERANDI_SBCL:-sbcl}" --dynamic-space-size "${OPERANDI_HEAP_MB:-4000}" --noinform --non-interactive \
-  --load "$ROOT/bin/standalone.lisp" --end-toplevel-options "$@"
+":" ; exec "${LISP:-sbcl}" --script "$0" "$@"
+;;;; bin/operandi-gui — serve the operandi chat page (127.0.0.1:8790).  `bin/operandi-gui --help'.
+;;;;
+;;;; The first line is for sh: it runs this file with $LISP (default sbcl).  To Lisp it is
+;;;; a string and a comment, so the file is also plain Lisp: LOAD it in a running image.
+;;;; It may be symlinked from elsewhere (~/.local/bin): *LOAD-TRUENAME* is the real file.
+
+(require :asdf)
+
+;;; The agent wants a bigger heap than --script starts SBCL with (1 GB here).  So on SBCL,
+;;; when the heap is smaller than OPERANDI_HEAP_MB (default 4000), run this file again in a
+;;; Lisp started with that heap, and exit with its code.  --help needs no heap.
+#+sbcl
+(let* ((args (uiop:command-line-arguments))
+       (mb (or (ignore-errors (parse-integer (uiop:getenv "OPERANDI_HEAP_MB"))) 4000)))
+  (when (and (< (sb-ext:dynamic-space-size) (* mb 1024 1024))
+             (not (intersection args '("-h" "--help") :test #'string=)))
+    ;; Ctrl-C reaches both processes; the child stops the server and exits 0, and this one
+    ;; waits for it rather than dying with a backtrace of its own.
+    (sb-sys:enable-interrupt sb-unix:sigint :ignore)
+    (uiop:quit
+     (nth-value 2 (uiop:run-program
+                   (list* (or (uiop:getenv "LISP") "sbcl") "--dynamic-space-size" (princ-to-string mb)
+                          "--script" (uiop:native-namestring *load-truename*) args)
+                   :input :interactive :output :interactive :error-output :interactive
+                   :ignore-error-status t)))))
+
+(let* ((repo (uiop:pathname-parent-directory-pathname (uiop:pathname-directory-pathname *load-truename*)))
+       (ql (merge-pathnames "quicklisp/setup.lisp" (user-homedir-pathname))))
+  (unless (or (find-package "QL") (not (probe-file ql))) (load ql))
+  ;; the repo's parent: the workspace, or CI's checkout directory with the siblings
+  (asdf:initialize-source-registry
+   `(:source-registry (:tree ,(uiop:pathname-parent-directory-pathname repo))
+                      (:exclude "vendor" "deps" ".claude" ".git") :inherit-configuration)))
+(handler-bind ((warning #'muffle-warning))
+  (let ((*standard-output* (make-broadcast-stream))) (asdf:load-system "operandi-gui/serve")))
+
+(uiop:quit (uiop:symbol-call '#:operandi-gui '#:main (uiop:command-line-arguments)))

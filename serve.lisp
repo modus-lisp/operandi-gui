@@ -445,8 +445,13 @@ else showPicker();
   (force-output)
   port)
 
-(defparameter +usage+
-  "bin/operandi-gui [flags] -- the chat page, http://HOST:PORT/
+(defun usage (stream)
+  (format stream "usage: operandi-gui [flags]
+
+Serve the operandi chat page at http://HOST:PORT/ until interrupted: a browser page with
+the conversation, an input box and a session picker, driving the operandi agent.
+
+options:
   --host H            address to listen on (default 127.0.0.1: anyone who reaches the page
                       drives the agent's tools)
   --port N            (default 8790)
@@ -460,45 +465,72 @@ else showPicker();
   --no-tool-images    don't show the model the pictures its tools make or open
   --effort E          reasoning: off, low, medium or high (with --url default high: a local
                       server otherwise gets thinking turned off)
-OPERANDI_CHAT_HOST, _PORT, _MODEL and _URL still set the first four.")
+  -h, --help          this text
+
+environment:
+  OPERANDI_CHAT_HOST, OPERANDI_CHAT_PORT, OPERANDI_CHAT_MODEL, OPERANDI_CHAT_URL
+                      the defaults for --host, --port, --model and --url
+  OPERANDI_HEAP_MB    the heap bin/operandi-gui runs with on SBCL (default 4000)
+  LISP                the Lisp bin/operandi-gui runs on (default: sbcl)
+"))
 
 (defun main (args)
-  "bin/operandi-gui: ARGS as +USAGE+ describes, then serve until interrupted."
-  (let ((host *host*) (port *port*) (model-given nil) (effort nil))
-    (flet ((die (fmt &rest xs)
-             (format *error-output* "operandi-gui: ~?~%" fmt xs)
-             (uiop:quit 2)))
+  "bin/operandi-gui: ARGS as USAGE describes, then serve until interrupted.  Returns an exit
+code: 0 for --help or after an interrupt, 2 for a bad argument, 1 when it cannot start.
+The flags are read into locals and applied only once they all parse, so a bad one changes
+nothing."
+  (let ((host *host*) (port *port*) model model-given backend url
+        (images nil) (images-given nil) image-model (tool-images t) (effort nil))
+    (flet ((bad (fmt &rest xs)
+             (format *error-output* "operandi-gui: ~?~%~%" fmt xs)
+             (usage *error-output*)
+             (return-from main 2)))
       (loop while args
             do (let ((a (pop args)))
-                 (flet ((val () (or (pop args) (die "~a wants a value" a))))
-                   (cond ((string= a "--host") (setf host (val)))
+                 (flet ((val () (or (pop args) (bad "~a wants a value" a))))
+                   (cond ((member a '("-h" "--help") :test #'string=)
+                          (usage *standard-output*) (return-from main 0))
+                         ((string= a "--host") (setf host (val)))
                          ((string= a "--port")
-                          (setf port (or (ignore-errors (parse-integer (val))) (die "--port wants a number"))))
-                         ((string= a "--model") (setf *model* (val) model-given t))
-                         ((string= a "--ppq") (setf *backend* :ppq))
-                         ((string= a "--url") (setf *chat-url* (val)))
+                          (setf port (or (ignore-errors (parse-integer (val))) (bad "--port wants a number"))))
+                         ((string= a "--model") (setf model (val) model-given t))
+                         ((string= a "--ppq") (setf backend :ppq))
+                         ((string= a "--url") (setf url (val)))
                          ((string= a "--images")
                           (multiple-value-bind (v ok) (tools:parse-images (val))
-                            (unless ok (die "--images takes an http(s) URL of an image server, or ppq"))
-                            (setf tools:*images* v)))
-                         ((string= a "--image-model") (setf tools:*image-model* (val)))
-                         ((string= a "--no-tool-images") (setf eng:*tool-images-p* nil))
+                            (unless ok (bad "--images takes an http(s) URL of an image server, or ppq"))
+                            (setf images v images-given t)))
+                         ((string= a "--image-model") (setf image-model (val)))
+                         ((string= a "--no-tool-images") (setf tool-images nil))
                          ((string= a "--effort")
-                          (setf effort (or (llm:parse-effort (val)) (die "--effort is off, low, medium or high"))))
-                         ((member a '("-h" "--help") :test #'string=)
-                          (write-line +usage+) (uiop:quit 0))
-                         (t (die "unknown flag ~a (--help lists them)" a))))))
+                          (setf effort (or (llm:parse-effort (val)) (bad "--effort is off, low, medium or high"))))
+                         (t (bad "unknown flag ~a" a))))))
+      (when model-given (setf *model* model))
+      (when backend (setf *backend* backend))
+      (when url (setf *chat-url* url))
+      (when images-given (setf tools:*images* images))
+      (when image-model (setf tools:*image-model* image-model))
+      (unless tool-images (setf eng:*tool-images-p* nil))
       ;; *MODEL*'s default was chosen when this loaded, before the flags: OpenRouter's, unless
       ;; OPERANDI_CHAT_URL was set.  --url and --ppq each want their own instead.
       (unless (or model-given (uiop:getenv "OPERANDI_CHAT_MODEL"))
         (cond ((eq *backend* :ppq) (setf *model* "deepseek/deepseek-v4.1-flash"))
               (*chat-url* (setf *model* nil))))   ; nil: ask the server what it serves
-      (start :host host :port port :model *model*)
+      (handler-case (start :host host :port port :model *model*)
+        (error (e)
+          (format *error-output* "operandi-gui: cannot serve on ~a:~a: ~a~%" host port e)
+          (return-from main 1)))
       ;; reasoning: as asked; on a local server, high unless asked (operandi's default there is off,
       ;; and DeepSeek on illatio does better thinking -- ppq's and OpenRouter's think by themselves)
       (setf llm:*llm-effort* (or effort (and *chat-url* (not llm:*llm-effort*) :high) llm:*llm-effort*))
       (format t "~&  reasoning: ~(~a~)~%" (or llm:*llm-effort* "the backend's default"))
-      (when tools:*images* (format t "~&  pictures from ~a~%" (tools:images-label)) (force-output)))))
+      (when tools:*images* (format t "~&  pictures from ~a~%" (tools:images-label)))
+      (force-output)
+      ;; serve until interrupted, then stop and say so with the exit code
+      (handler-case (loop (sleep 3600))
+        (#+sbcl sb-sys:interactive-interrupt #-sbcl error ()
+          (stop)
+          0)))))
 
 (defun stop ()
   (stop-agent)

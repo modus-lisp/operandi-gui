@@ -28,20 +28,40 @@ On the phone surface it also does voice, both ways, on the from-scratch audio st
 
 ## Run the standalone
 
+```sh
+bin/operandi-gui                 # serves http://127.0.0.1:8790/
+bin/operandi-gui --help          # the flags: --host, --port, --model, --ppq, --url, ...
 ```
-sbcl --non-interactive --load bin/standalone.lisp     # serves http://127.0.0.1:8790/
-```
+
+`bin/operandi-gui` is a Lisp file that runs on `$LISP` (default `sbcl`); on SBCL it restarts
+itself with a heap of `OPERANDI_HEAP_MB` (default 4000).  It finds operandi, warp and the
+other sibling repos beside this one.  In a running image, `(operandi-gui::main '("--port"
+"8790"))` is the same command without a process.
 
 `OPERANDI_CHAT_PORT` / `OPERANDI_CHAT_MODEL` override the defaults. `OPERANDI_CHAT_URL` talks to a
 local OpenAI-compatible server instead of OpenRouter (`http://127.0.0.1:8080/v1/chat/completions`;
 with no model named it asks the server what it serves), and `OPERANDI_CHAT_HOST` sets the address
 to listen on (default `127.0.0.1`: anyone who can reach the page can drive the agent's tools).
 
+## Tests
+
+```sh
+bin/test
+# operandi-gui: every test passed
+```
+
+`bin/test` runs `(asdf:test-system "operandi-gui")`: the command's arguments, in the image.
+The page and the agent need a browser and a model, so they are tried by hand.
+
 ## Systems
 
 | system | what | depends on |
 | --- | --- | --- |
 | `operandi-gui` | model, projection, sessions, agent — no transport | `warp`, `operandi` |
-| `operandi-gui/serve` | the standalone HTTP host | `operandi-gui`, `warp-dom/serve` |
+| `operandi-gui/serve` | the standalone HTTP host, and `main` (`bin/operandi-gui`) | `operandi-gui`, `warp-dom/serve` |
+| `operandi-gui/gateway` | the core on glass's WebRTC gateway: voice, dictation, the phone panel | `operandi-gui` |
+| `operandi-gui/test` | the command's arguments | `operandi-gui/serve` |
 
-MIT.
+## License
+
+MIT; see `LICENSE`.
